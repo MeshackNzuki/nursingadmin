@@ -206,7 +206,7 @@ onMounted(() => {
       removePlugins: 'elementspath',
       resize_enabled: false,
       allowedContent: props.preserveWordFormatting ? true : undefined,
-      extraAllowedContent: 'img[alt,!src,width,height]; exhibit-placeholder[*]; div[id,class]; span[data-highlight-id,data-dropdown-id]{background-color}; math[*]; semantics[*]; annotation[*]; mrow[*]; mi[*]; mn[*]; mo[*]; mfrac[*]; msup[*]; msub[*]; msqrt[*]; mroot[*]; mtext[*]; mover[*]; munder[*]; munderover[*]; mtable[*]; mtr[*]; mtd[*]; menclose[*]; mstyle[*]; mspace[*]; mpadded[*]; mphantom[*]; mmultiscripts[*]; mprescripts[*]; none[*]; maction[*]; ms[*]; mglyph[*]; merror[*]',
+      extraAllowedContent: 'img[alt,!src,width,height]; exhibit-placeholder[*]; div[id,class]; span[data-highlight-id,data-dropdown-id,data-drag-drop-target-id]{background-color}; math[*]; semantics[*]; annotation[*]; mrow[*]; mi[*]; mn[*]; mo[*]; mfrac[*]; msup[*]; msub[*]; msqrt[*]; mroot[*]; mtext[*]; mover[*]; munder[*]; munderover[*]; mtable[*]; mtr[*]; mtd[*]; menclose[*]; mstyle[*]; mspace[*]; mpadded[*]; mphantom[*]; mmultiscripts[*]; mprescripts[*]; none[*]; maction[*]; ms[*]; mglyph[*]; merror[*]',
       pasteFromWordRemoveFontStyles: !props.preserveWordFormatting,
       pasteFromWordRemoveStyles: !props.preserveWordFormatting,
       forcePasteAsPlainText: false,

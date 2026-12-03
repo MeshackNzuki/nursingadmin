@@ -16,6 +16,7 @@ const layouts = {
   DROPDOWN: { layout: 'dropdown', correctAnswerMode: 'single', correctAnswerPayload: 'dropdowns', optionsPayload: 'dropdowns', defaultChoices: [], supportsTabs: true, unitPlacement: 'settings' },
   HIGHLIGHT: { layout: 'highlight', correctAnswerMode: 'multiple', correctAnswerPayload: 'highlightIds', optionsPayload: 'highlightTargets', defaultChoices: [], supportsTabs: true, unitPlacement: 'settings' },
   FILL_BLANK: { layout: 'fillBlank', correctAnswerMode: 'text', correctAnswerPayload: 'textArray', optionsPayload: 'none', defaultChoices: [], supportsTabs: false, unitPlacement: 'answer' },
+  DRAG_DROP: { layout: 'dragDrop', correctAnswerMode: 'multiple', correctAnswerPayload: 'dragDrop', optionsPayload: 'dragDrop', defaultChoices: [], supportsTabs: true, unitPlacement: 'settings' },
 }
 
 const defaultLayout = { layout: 'choices', correctAnswerMode: 'multiple', correctAnswerPayload: 'choiceIds', optionsPayload: 'choices', defaultChoices: ['', '', '', ''], supportsTabs: true, unitPlacement: 'settings' }

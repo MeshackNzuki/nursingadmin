@@ -68,6 +68,8 @@ const questionDrafts = ref(restoredQuestionSession.questionDrafts || {})
 const questionDraft = ref(null)
 const questionSaving = ref(false)
 const lastQuestionPayload = ref(null)
+const payloadPreviewStale = ref(false)
+const payloadPreviewOpen = ref(false)
 const questionPayloadError = ref('')
 const orderedPasteError = ref('')
 const payloadCopied = ref(false)
@@ -85,6 +87,12 @@ let activeQuestionImageEditor = null
 const explanationLatexError = ref('')
 const explanationLatexMessage = ref('')
 const questionPayloadJson = computed(() => lastQuestionPayload.value ? JSON.stringify(lastQuestionPayload.value, null, 2) : '')
+watch(questionDraft, () => {
+  if (lastQuestionPayload.value) {
+    payloadPreviewStale.value = true
+    payloadCopied.value = false
+  }
+}, { deep: true, flush: 'sync' })
 const subtopics = ref([])
 const subtopicsLoading = ref(false)
 const subtopicsError = ref('')
@@ -97,6 +105,13 @@ const subtopicFilters = ref({ productId: '', subjectId: '', topicId: '' })
 const lessons = ref([])
 const lessonsLoading = ref(false)
 const lessonsError = ref('')
+const studyGuides = ref([])
+const studyGuidesLoading = ref(false)
+const studyGuidesError = ref('')
+const studyGuideSaving = ref(false)
+const studyGuideSaveError = ref('')
+const editingStudyGuideId = ref(null)
+const studyGuideForm = ref(blankStudyGuideForm())
 const lessonSaving = ref(false)
 const lessonSaveError = ref('')
 const editingLessonId = ref(null)
@@ -163,6 +178,7 @@ const SUBJECTS_ENDPOINT = '/content/subjects'
 const QUESTION_TYPES_ENDPOINT = '/content/question-types'
 const QUESTIONS_ENDPOINT = '/content/questions'
 const LESSONS_ENDPOINT = '/content/lessons'
+const STUDY_GUIDES_ENDPOINT = '/content/study-guides'
 const nursingCategories = ref([])
 const topics = ref([])
 const taxonomyLoading = ref(false)
@@ -240,11 +256,12 @@ async function loadReferenceData() {
   // Paint the first question batch before starting the other library requests.
   await fetchQuestions()
   await new Promise(resolve => window.requestAnimationFrame(resolve))
-  await Promise.all([fetchQuestionTypes(), fetchTaxonomy(), fetchSubtopics(), fetchPremadeExamOptions(), fetchLessons()])
+  await Promise.all([fetchQuestionTypes(), fetchTaxonomy(), fetchSubtopics(), fetchPremadeExamOptions(), fetchLessons(), fetchStudyGuides()])
 }
 function blankExam() { return { id: null, product_id: '', subject_id: '', nursing_category_id: '', topic_id: '', name: '', slug: '', short_description: '', description: '', question_count: 0, status: 'draft' } }
 function blankSubtopicForm() { return { id: null, topic_id: '', name: '', code: '', slug: '', short_description: '', description: '', status: 'active', display_order: 1 } }
 function blankLessonForm() { return { subtopicId: '', title: '', contentHtml: '', status: 'active', displayOrder: 1 } }
+function blankStudyGuideForm() { return { topicId: '', title: '', htmlContent: '', pdfPath: '', estimatedReadTime: 1, status: 'draft' } }
 const isCategoryOptionalProduct = computed(() => {
   const product = products.value.find(item => String(item.id ?? item.product_id) === String(examForm.value.product_id))
   const productCode = String(product?.code ?? product?.slug ?? product?.name ?? '').trim().toUpperCase()
@@ -269,6 +286,8 @@ const visibleTopics = computed(() => topics.value.filter(topic => {
 const productOptions = computed(() => products.value.map(product => ({ value: String(product.id ?? product.product_id), label: product.name ?? product.title ?? product.code ?? `Product ${product.id ?? product.product_id}` })))
 const subjectOptions = computed(() => visibleSubjects.value.map(subject => ({ value: String(subject.id ?? subject.subject_id), label: subject.name ?? subject.subject_name ?? subject.title ?? subject.code ?? `Subject ${subject.id ?? subject.subject_id}` })))
 const subtopicOptions = computed(() => subtopics.value.map(item => ({ value: String(item.id), label: item.name })))
+const studyGuideTopicOptions = computed(() => topics.value
+  .map(topic => ({ value: String(topic.id ?? topic.topic_id), label: topic.name ?? topic.topic_name ?? topic.title ?? `Topic ${topic.id ?? topic.topic_id}` })))
 const lessonSubjectOptions = computed(() => subjects.value
   .filter(subject => !lessonFilters.value.productId || String(subject.product_id ?? subject.productId ?? '') === String(lessonFilters.value.productId))
   .map(subject => ({ value: String(subject.id ?? subject.subject_id), label: subject.name ?? subject.subject_name ?? subject.title ?? subject.code ?? `Subject ${subject.id ?? subject.subject_id}` })))
@@ -419,6 +438,7 @@ const isMatrixClassification = computed(() => questionLayout.value.layout === 'm
 const isMatrixClassificationRadio = computed(() => questionPage.value?.code === 'MATRIX_CLASIFICATION_RADIO')
 const isOrderedResponse = computed(() => questionLayout.value.layout === 'orderedResponse')
 const isDropdown = computed(() => questionLayout.value.layout === 'dropdown')
+const isDragDrop = computed(() => questionLayout.value.layout === 'dragDrop')
 const isHighlight = computed(() => questionLayout.value.layout === 'highlight')
 const usesChoices = computed(() => questionLayout.value.layout === 'choices')
 const bowTieChoiceGroups = [
@@ -432,6 +452,20 @@ let nextTabId = 1
 let nextHighlightId = 1
 let nextMatrixClassificationId = 1
 let nextDropdownId = 1
+function nextDragDropTargetId(targets) {
+  let index = 1
+  let id
+  do { id = `t${index++}` }
+  while (targets.some(target => target.id === id))
+  return id
+}
+function nextDragDropChoiceId(choices) {
+  let index = 0
+  let id
+  do { id = `choice_${matrixOptionId(index++)}` }
+  while (choices.some(choice => choice.id === id))
+  return id
+}
 function normalizeDraftTabs(value) {
   const tabs = parseJsonValue(value, [])
   if (!Array.isArray(tabs)) return []
@@ -479,6 +513,14 @@ function blankQuestionDraft(type) {
       : [],
     orderedPasteText: '',
     dropdowns: [],
+    dragDrop: {
+      targets: [],
+      choices: [
+        { id: 'choice_a', text: '' },
+        { id: 'choice_b', text: '' },
+      ],
+      pasteChoices: '',
+    },
     tabs: [],
     unit: '',
     difficulty: 'medium',
@@ -556,6 +598,82 @@ function pasteDropdownOptions(dropdown, event) {
 function removeDropdownOption(dropdown, optionId) {
   dropdown.options = dropdown.options.filter(option => option.id !== optionId)
   dropdown.options.forEach((option, index) => { option.id = matrixOptionId(index) })
+}
+function addDragDropTarget() {
+  const targets = questionDraft.value.dragDrop.targets
+  const id = nextDragDropTargetId(targets)
+  const label = `Target ${id.slice(1)}`
+  const inserted = promptEditor.value?.insertHtmlAtCursor(
+    `<span data-drag-drop-target-id="${id}">${label}</span>`,
+  )
+  if (!inserted) {
+    questionPayloadError.value = 'The question editor is not ready to insert a target. Try again in a moment.'
+    return
+  }
+  questionPayloadError.value = ''
+  targets.push({ id, label, correctChoiceId: '' })
+}
+function removeDragDropTarget(target) {
+  promptEditor.value?.removeMarkedText('data-drag-drop-target-id', target.id)
+  questionDraft.value.dragDrop.targets = questionDraft.value.dragDrop.targets
+    .filter(item => item.id !== target.id)
+}
+function addDragDropChoice() {
+  const choices = questionDraft.value.dragDrop.choices
+  choices.push({ id: nextDragDropChoiceId(choices), text: '' })
+}
+function removeDragDropChoice(choiceId) {
+  const dragDrop = questionDraft.value.dragDrop
+  dragDrop.choices = dragDrop.choices.filter(choice => choice.id !== choiceId)
+  dragDrop.targets.forEach(target => {
+    if (target.correctChoiceId === choiceId) target.correctChoiceId = ''
+  })
+}
+function pasteDragDropChoices(event) {
+  const pastedText = event.clipboardData?.getData('text/plain') || ''
+  if (!pastedText) return
+  event.preventDefault()
+  const dragDrop = questionDraft.value.dragDrop
+  dragDrop.pasteChoices = pastedText
+  const existingIdsByText = new Map(dragDrop.choices
+    .filter(choice => choice.text.trim())
+    .map(choice => [choice.text.trim().toLocaleLowerCase(), choice.id]))
+  const choices = []
+  dragDrop.choices = pastedText.split(/\r\n?|\n|\u2028|\u2029/)
+    .map(line => line.trim().replace(/^(?:[-*•]|\d+[.)])\s*/, '').trim())
+    .filter(Boolean)
+    .map(text => {
+      const id = existingIdsByText.get(text.toLocaleLowerCase())
+      const choiceId = id && !choices.some(choice => choice.id === id)
+        ? id
+        : nextDragDropChoiceId(choices)
+      const choice = { id: choiceId, text }
+      choices.push(choice)
+      return choice
+    })
+  dragDrop.targets.forEach(target => {
+    if (!choices.some(choice => choice.id === target.correctChoiceId)) target.correctChoiceId = ''
+  })
+}
+function normalizeDragDrop(options, correctAnswer) {
+  const dragDropOptions = options && !Array.isArray(options) ? options : {}
+  const choices = Array.isArray(dragDropOptions.choices) ? dragDropOptions.choices : []
+  const targets = Array.isArray(dragDropOptions.targets) ? dragDropOptions.targets : []
+  return {
+    targets: targets.map((target, index) => {
+      const id = String(target?.id ?? `t${index + 1}`)
+      return {
+        id,
+        label: String(target?.label ?? `Target ${index + 1}`),
+        correctChoiceId: String(correctAnswer?.[id] ?? ''),
+      }
+    }),
+    choices: choices.map((choice, index) => ({
+      id: String(choice?.id ?? `choice_${matrixOptionId(index)}`),
+      text: String(choice?.text ?? choice?.choice ?? ''),
+    })),
+    pasteChoices: '',
+  }
 }
 function setDropdownCorrect(dropdown, selectedOption) {
   dropdown.options.forEach(option => { option.correct = option.id === selectedOption.id })
@@ -953,6 +1071,18 @@ async function fetchLessons() {
     lessonsLoading.value = false
   }
 }
+async function fetchStudyGuides() {
+  studyGuidesLoading.value = true
+  studyGuidesError.value = ''
+  try {
+    const result = await apiRequest(STUDY_GUIDES_ENDPOINT)
+    studyGuides.value = responseRows(result, ['study_guides', 'studyGuides']).map(normalizeStudyGuideRecord)
+  } catch (error) {
+    studyGuidesError.value = error instanceof Error ? error.message : 'Study guides could not be loaded.'
+  } finally {
+    studyGuidesLoading.value = false
+  }
+}
 function parseJsonValue(value, fallback = null) {
   if (typeof value !== 'string') return value ?? fallback
   try { return JSON.parse(value) } catch { return fallback }
@@ -970,6 +1100,22 @@ function normalizeLessonRecord(record) {
     status: record.status ?? (record.is_active === false ? 'draft' : 'active'),
     display_order: record.display_order ?? record.displayOrder ?? 0,
   }
+}
+function normalizeStudyGuideRecord(record) {
+  return {
+    ...record,
+    id: record.id ?? record.study_guide_id ?? record.studyGuideId,
+    topic_id: record.topic_id ?? record.topicId ?? record.topic?.id ?? record.topic?.topic_id,
+    title: record.title ?? '',
+    html_content: record.html_content ?? record.htmlContent ?? '',
+    pdf_path: record.pdf_path ?? record.pdfPath ?? null,
+    estimated_read_time: record.estimated_read_time ?? record.estimatedReadTime ?? 1,
+    status: record.status ?? 'draft',
+  }
+}
+function studyGuideTopicName(guide) {
+  const topic = topics.value.find(item => String(item.id ?? item.topic_id) === String(guide.topic_id))
+  return topic?.name ?? topic?.topic_name ?? topic?.title ?? `Topic ${guide.topic_id ?? 'not set'}`
 }
 function linkedSubtopic(record) { return subtopics.value.find(item => String(item.id) === String(record.subtopic_id)) }
 function linkedExam(record) { return premadeExams.value.find(item => String(item.id) === String(record.premade_exam_id)) }
@@ -1028,12 +1174,19 @@ async function editQuestionRecord(record, { deepLink = false, routeSequence = nu
       premadeExamId: current.premade_exam_id ? String(current.premade_exam_id) : '',
       questionIntro: current.question_intro || '', prompt: current.question_text || '',
       answer: getQuestionTypeLayout(type.code).correctAnswerMode === 'text' ? String(answers[0] ?? '') : '',
-      choices: options.map((option, index) => ({
-        id: nextChoiceId++,
-        option: String(option.option_text ?? option.text ?? ''),
-        rationale: option.rationale || '',
-        correct: option.is_correct === true || Number(option.is_correct) === 1 || answers.includes(String(option.label ?? option.option_label ?? option.id ?? String.fromCharCode(65 + index))),
-      })),
+      choices: (() => {
+        const choices = options.map((option, index) => ({
+          id: nextChoiceId++,
+          option: String(option.option_text ?? option.text ?? ''),
+          rationale: option.rationale || '',
+          correct: option.is_correct === true || Number(option.is_correct) === 1 || answers.includes(String(option.label ?? option.option_label ?? option.id ?? String.fromCharCode(65 + index))),
+        }))
+        if (type.code === 'MCQ_SINGLE') {
+          const selectedIndex = choices.findIndex(choice => choice.correct)
+          choices.forEach((choice, index) => { choice.correct = index === selectedIndex })
+        }
+        return choices
+      })(),
       ...(getQuestionTypeLayout(type.code).layout === 'bowTie' ? {
         bowTie: {
           conditionOptions: normalizeBowTieOptions(current.options?.condition_options, 'c', bowTieAnswers.condition),
@@ -1058,6 +1211,9 @@ async function editQuestionRecord(record, { deepLink = false, routeSequence = nu
       } : {}),
       ...(getQuestionTypeLayout(type.code).layout === 'dropdown' ? {
         dropdowns: normalizeDropdowns(current.options, current.correct_answer),
+      } : {}),
+      ...(getQuestionTypeLayout(type.code).layout === 'dragDrop' ? {
+        dragDrop: normalizeDragDrop(current.options, current.correct_answer),
       } : {}),
       ...(getQuestionTypeLayout(type.code).layout === 'highlight' ? {
         highlightTargets: Array.isArray(highlightOptions) ? highlightOptions.map(target => ({
@@ -1109,6 +1265,8 @@ function routeToQuestion(type, addHistory = true) {
   questionPage.value = type
   editingQuestionId.value = null
   lastQuestionPayload.value = null
+  payloadPreviewStale.value = false
+  payloadPreviewOpen.value = false
   questionPayloadError.value = ''
   orderedPasteError.value = ''
   questionDraft.value = {
@@ -1171,7 +1329,7 @@ function syncQuestionRoute() {
     questionRouteSequence += 1
     pendingQuestionRouteId = null
     if (questionPage.value) returnToQuestionTypes(false)
-    activeSection.value = ['exams', 'all-questions', 'lessons', 'subtopics'].includes(params.get('section')) ? params.get('section') : 'questions'
+    activeSection.value = ['exams', 'all-questions', 'lessons', 'study-guides', 'subtopics'].includes(params.get('section')) ? params.get('section') : 'questions'
   }
 }
 onMounted(() => {
@@ -1354,9 +1512,9 @@ function splitInlineNumberedChoices(block) {
   return fragments.map(fragment => ({ html: fragment, text: htmlText(fragment) })).filter(item => item.text)
 }
 function detectChoiceLabels(blocks) {
-  const letterPunct = /^\s*(?:(?:option|choice)\s*)?(?:\(([A-D])\)\s*|([A-D])\s*[.)]\s*)/i
-  const letterSeparator = /^\s*(?:option|choice\s*)?([A-D])\s*[-:]\s*/i
-  const letterBare = /^\s*([A-D])\s+\S/i
+  const letterPunct = /^\s*(?:(?:option|choice)\s*)?(?:\(([A-Z])\)\s*|([A-Z])\s*[.)]\s*)/i
+  const letterSeparator = /^\s*(?:option|choice\s*)?([A-Z])\s*[-:]\s*/i
+  const letterBare = /^\s*([A-Z])\s+\S/i
   const numberPunct = /^\s*(?:(?:option|choice)\s*)?(?:\(([1-9]\d?)\)\s*|([1-9]\d?)\s*[.)]\s*)/i
   const orderedListStart = blocks.findIndex((block, index) => index > 0 && block.listType === 'ordered' && block.listIndex === 0 && block.listCount >= 2)
   if (orderedListStart >= 0) return { index: orderedListStart, type: 'listNumber' }
@@ -1378,9 +1536,9 @@ function detectChoiceLabels(blocks) {
 }
 function removeChoiceLabel(html, type) {
   const expressions = {
-    letterPunct: /^\s*(?:(?:option|choice)\s*)?(?:\([A-D]\)\s*|[A-D]\s*[.)]\s*)/i,
-    letterSeparator: /^\s*(?:option|choice\s*)?[A-D]\s*[-:]\s*/i,
-    letterBare: /^\s*[A-D]\s+/i,
+    letterPunct: /^\s*(?:(?:option|choice)\s*)?(?:\([A-Z]\)\s*|[A-Z]\s*[.)]\s*)/i,
+    letterSeparator: /^\s*(?:option|choice\s*)?[A-Z]\s*[-:]\s*/i,
+    letterBare: /^\s*[A-Z]\s+/i,
     numberPunct: /^\s*(?:(?:option|choice)\s*)?(?:\([1-9]\d?\)\s*|[1-9]\d?\s*[.)]\s*)/i,
   }
   return type === 'listNumber' ? html : stripHtmlPrefix(html, expressions[type] || expressions.letterPunct)
@@ -1439,7 +1597,7 @@ function parsePastedQuestion(html) {
   }
 
   const choices = choiceBlocks.map(content => inlineChoiceParagraphs(content).trim()).filter(content => htmlText(content))
-  if (!htmlText(prompt) || choices.length < 2) throw new Error('Could not identify the question and at least two choices. Put each choice on its own line and label them A./B./C./D., A)/B)/C)/D), or 1./2./3./4.')
+  if (!htmlText(prompt) || choices.length < 2) throw new Error('Could not identify the question and at least two choices. Put each choice on its own line and label them with sequential letters (A., B., C.) or numbers (1., 2., 3.).')
   return { intro, prompt, choices }
 }
 function importPastedQuestion() {
@@ -1501,8 +1659,8 @@ function scheduleQuestionAutoImport() {
   if (htmlText(wordPasteHtml.value)) questionAutoImportTimer = window.setTimeout(importPastedQuestion, 500)
 }
 function rationaleLabel(text) {
-  const letter = text.match(/^\s*(?:\(([A-D])\)|([A-D])\s*[.)])\s*/i)
-  if (letter) return { index: (letter[1] || letter[2]).toUpperCase().charCodeAt(0) - 65, expression: /^\s*(?:\([A-D]\)\s*|[A-D]\s*[.)]\s*)/i }
+  const letter = text.match(/^\s*(?:\(([A-Z])\)|([A-Z])\s*[.)])\s*/i)
+  if (letter) return { index: (letter[1] || letter[2]).toUpperCase().charCodeAt(0) - 65, expression: /^\s*(?:\([A-Z]\)\s*|[A-Z]\s*[.)]\s*)/i }
   const number = text.match(/^\s*(?:\(([1-9]\d?)\)|([1-9]\d?)\s*[.)])\s*/)
   if (number) return { index: Number(number[1] || number[2]) - 1, expression: /^\s*(?:\([1-9]\d?\)\s*|[1-9]\d?\s*[.)]\s*)/ }
   return null
@@ -1560,12 +1718,18 @@ function scheduleRationaleAutoImport() {
   window.clearTimeout(rationaleAutoImportTimer)
   if (htmlText(rationalePasteHtml.value)) rationaleAutoImportTimer = window.setTimeout(importPastedRationales, 500)
 }
-async function saveQuestionContent() {
+async function saveQuestionContent(previewOnly = false) {
   questionPayloadError.value = ''
+  lastQuestionPayload.value = null
+  payloadPreviewStale.value = false
+  payloadPreviewOpen.value = false
+  payloadCopied.value = false
   introEditor.value?.syncContent()
   promptEditor.value?.syncContent()
   explanationEditor.value?.syncContent()
   Object.values(tabEditors.value).forEach(editor => editor?.syncContent())
+  Object.values(choiceEditors.value).forEach(editor => editor?.syncContent())
+  Object.values(rationaleEditors.value).forEach(editor => editor?.syncContent())
   const draft = questionDraft.value
   const fullExplanation = [draft.explanation, draft.fullExplanation, draft.explanation_text]
     .find(value => typeof value === 'string' && value.trim()) || null
@@ -1580,6 +1744,19 @@ async function saveQuestionContent() {
       text: option.text.trim(),
     })).filter(option => option.text),
   })) : null
+  const dragDrop = isDragDrop.value ? {
+    targets: draft.dragDrop.targets.map(target => ({
+      ...target,
+      id: String(target.id ?? ''),
+      label: String(target.label ?? '').trim(),
+      correctChoiceId: String(target.correctChoiceId ?? ''),
+    })),
+    choices: draft.dragDrop.choices.map(choice => ({
+      ...choice,
+      id: String(choice.id ?? ''),
+      text: String(choice.text ?? '').trim(),
+    })).filter(choice => choice.text),
+  } : null
   const promptDropdownIds = [...draft.prompt.matchAll(/data-dropdown-id=["']([^"']+)["']/g)]
     .map(match => match[1])
   if (isDropdown.value && (
@@ -1596,6 +1773,23 @@ async function saveQuestionContent() {
     })
   )) {
     questionPayloadError.value = 'Insert at least one select placeholder. For each select, add at least two different options and mark exactly one correct answer.'
+    return
+  }
+  const promptDragDropTargetIds = [...draft.prompt.matchAll(/data-drag-drop-target-id=["']([^"']+)["']/g)]
+    .map(match => match[1])
+  if (isDragDrop.value && (
+    !dragDrop.targets.length
+    || promptDragDropTargetIds.length !== dragDrop.targets.length
+    || new Set(promptDragDropTargetIds).size !== promptDragDropTargetIds.length
+    || new Set(dragDrop.targets.map(target => target.id)).size !== dragDrop.targets.length
+    || dragDrop.targets.some(target => !target.id || !target.label || !promptDragDropTargetIds.includes(target.id)
+      || !dragDrop.choices.some(choice => choice.id === target.correctChoiceId))
+    || !dragDrop.choices.every(choice => choice.id)
+    || dragDrop.choices.length < 2
+    || new Set(dragDrop.choices.map(choice => choice.id)).size !== dragDrop.choices.length
+    || new Set(dragDrop.choices.map(choice => choice.text.toLocaleLowerCase())).size !== dragDrop.choices.length
+  )) {
+    questionPayloadError.value = 'Insert at least one target, add two or more different word choices, and select one correct choice for each target.'
     return
   }
   const bowTieGroups = isBowTie.value ? {
@@ -1695,7 +1889,12 @@ async function saveQuestionContent() {
     rationale: choice.rationale || '',
     correct: choice.correct,
   })).filter(choice => htmlText(choice.text))
-  if (['MCQ_SINGLE', 'MCQ_MULTI'].includes(questionPage.value.code)
+  if (questionPage.value.code === 'MCQ_SINGLE'
+    && populatedChoices.filter(choice => choice.correct).length !== 1) {
+    questionPayloadError.value = 'Mark exactly one answer choice as correct before saving.'
+    return
+  }
+  if (questionPage.value.code === 'MCQ_MULTI'
     && !populatedChoices.some(choice => choice.correct)) {
     questionPayloadError.value = 'Mark at least one answer choice as correct before saving.'
     return
@@ -1765,6 +1964,13 @@ async function saveQuestionContent() {
       dropdown.options.find(option => option.correct)?.id,
     ]))
     : null
+  const dragDropOptions = dragDrop ? {
+    targets: dragDrop.targets.map(({ id, label }) => ({ id, label })),
+    choices: dragDrop.choices.map(({ id, text }) => ({ id, text })),
+  } : null
+  const dragDropCorrectAnswer = dragDrop
+    ? Object.fromEntries(dragDrop.targets.map(({ id, correctChoiceId }) => [id, correctChoiceId]))
+    : null
   const highlightOptions = highlightTargets ? {
     highlight_targets: highlightTargets.map(({ id, text }) => ({ id, text })),
   } : null
@@ -1783,6 +1989,7 @@ async function saveQuestionContent() {
       : questionLayout.value.optionsPayload === 'matrixMultipleResponse' ? matrixOptions
       : questionLayout.value.optionsPayload === 'matrixClassification' ? matrixClassificationOptions
       : questionLayout.value.optionsPayload === 'dropdowns' ? dropdownOptions
+      : questionLayout.value.optionsPayload === 'dragDrop' ? dragDropOptions
       : questionLayout.value.optionsPayload === 'bowTie' ? bowTieOptions
       : questionLayout.value.optionsPayload === 'choices' ? populatedChoices.map(({ id, text, rationale, correct }, index) => ({
         label: id,
@@ -1797,6 +2004,7 @@ async function saveQuestionContent() {
       : questionLayout.value.correctAnswerPayload === 'matrixMultipleResponse' ? matrixCorrectAnswer
       : questionLayout.value.correctAnswerPayload === 'matrixClassification' ? matrixClassificationCorrectAnswer
       : questionLayout.value.correctAnswerPayload === 'dropdowns' ? dropdownCorrectAnswer
+      : questionLayout.value.correctAnswerPayload === 'dragDrop' ? dragDropCorrectAnswer
       : questionLayout.value.correctAnswerPayload === 'bowTie' ? bowTieCorrectAnswer
       : questionLayout.value.correctAnswerPayload === 'textArray' ? [draft.answer.trim()]
         : populatedChoices.filter(choice => choice.correct).map(choice => choice.id),
@@ -1814,6 +2022,11 @@ async function saveQuestionContent() {
     delete payload.display_order
     payload.is_active = draft.status === 'active'
   }
+  if (previewOnly) {
+    lastQuestionPayload.value = payload
+    payloadPreviewOpen.value = true
+    return
+  }
   const isEditing = Boolean(editingQuestionId.value)
   const preservedMetadata = {
     subtopicId: draft.subtopicId,
@@ -1830,6 +2043,7 @@ async function saveQuestionContent() {
     }, true)
     const savedRecord = responseData(response)
     lastQuestionPayload.value = payload
+    payloadPreviewOpen.value = true
     if (!editingQuestionId.value) savedQuestionPayloads.value.push(payload)
     const returnedQuestion = savedRecord?.question || savedRecord
     const savedQuestion = normalizeQuestionRecord(returnedQuestion?.id ? returnedQuestion : { ...payload, id: editingQuestionId.value })
@@ -2030,6 +2244,71 @@ function cancelLessonEdit() {
   editingLessonId.value = null
   lessonForm.value = blankLessonForm()
   lessonSaveError.value = ''
+}
+async function saveStudyGuide() {
+  studyGuideSaveError.value = ''
+  if (editingStudyGuideId.value == null) {
+    studyGuideSaveError.value = 'Select a study guide to edit.'
+    return
+  }
+  if (!studyGuideForm.value.topicId) {
+    studyGuideSaveError.value = 'Select a topic for this study guide.'
+    return
+  }
+  if (!studyGuideForm.value.title.trim()) {
+    studyGuideSaveError.value = 'Enter a study guide title.'
+    return
+  }
+  if (!studyGuideForm.value.htmlContent.trim()) {
+    studyGuideSaveError.value = 'Add the study guide HTML content.'
+    return
+  }
+  const estimatedReadTime = Number(studyGuideForm.value.estimatedReadTime)
+  if (!Number.isInteger(estimatedReadTime) || estimatedReadTime < 1) {
+    studyGuideSaveError.value = 'Estimated read time must be a positive whole number.'
+    return
+  }
+  studyGuideSaving.value = true
+  try {
+    const payload = {
+      topic_id: Number(studyGuideForm.value.topicId),
+      title: studyGuideForm.value.title.trim(),
+      html_content: studyGuideForm.value.htmlContent.trim(),
+      pdf_path: studyGuideForm.value.pdfPath.trim() || null,
+      estimated_read_time: estimatedReadTime,
+      status: studyGuideForm.value.status,
+    }
+    await apiRequest(`${STUDY_GUIDES_ENDPOINT}/${editingStudyGuideId.value}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    })
+    await fetchStudyGuides()
+    cancelStudyGuideEdit()
+    toast.value = 'Study guide updated'
+    window.setTimeout(() => { toast.value = '' }, 2400)
+  } catch (error) {
+    studyGuideSaveError.value = error instanceof Error ? error.message : 'Study guide could not be updated.'
+  } finally {
+    studyGuideSaving.value = false
+  }
+}
+function editStudyGuide(guide) {
+  studyGuideSaveError.value = ''
+  studyGuideForm.value = {
+    topicId: String(guide.topic_id ?? ''),
+    title: guide.title ?? '',
+    htmlContent: guide.html_content ?? '',
+    pdfPath: guide.pdf_path ?? '',
+    estimatedReadTime: Number(guide.estimated_read_time) || 1,
+    status: guide.status || 'draft',
+  }
+  editingStudyGuideId.value = guide.id
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+function cancelStudyGuideEdit() {
+  editingStudyGuideId.value = null
+  studyGuideForm.value = blankStudyGuideForm()
+  studyGuideSaveError.value = ''
 }
 async function removeLesson(lesson) {
   if (!window.confirm(`Delete lesson "${lessonDisplayTitle(lesson)}"?`)) return
@@ -2291,6 +2570,7 @@ function plain(text) { return (text || '').replace(/<[^>]*>/g, '').replace(/&nbs
           <a class="nav-item" :class="{ current: activeSection === 'all-questions' }" href="#" @click.prevent="openSection('all-questions')"><span class="nav-icon">☷</span>All questions</a>
           <a class="nav-item" :class="{ current: activeSection === 'subtopics' }" href="#" @click.prevent="openSection('subtopics')"><span class="nav-icon">▧</span>Subtopics</a>
           <a class="nav-item" :class="{ current: activeSection === 'lessons' }" href="#" @click.prevent="openSection('lessons')"><span class="nav-icon">▥</span>Lessons</a>
+          <a class="nav-item" :class="{ current: activeSection === 'study-guides' }" href="#" @click.prevent="openSection('study-guides')"><span class="nav-icon">▤</span>Study guides</a>
           <a class="nav-item" :class="{ current: activeSection === 'exams' }" href="#" @click.prevent="openSection('exams')"><span class="nav-icon">▣</span>Premade exams</a>
           <a class="nav-item" href="#"><span class="nav-icon">♧</span>Learners</a>
           <a class="nav-item" href="#"><span class="nav-icon">◷</span>Reports</a>
@@ -2484,6 +2764,49 @@ image: &lt;file&gt;</pre>
       </div>
     </main>
 
+    <main v-else-if="!questionPage && activeSection === 'study-guides'" class="lg:ml-[248px]">
+      <header class="topbar flex h-[76px] items-center justify-between border-b border-slate-200/80 bg-white px-5 sm:px-8">
+        <div class="flex items-center gap-3"><div class="mobile-mark lg:hidden">✚</div><div class="text-[13px] text-slate-400">Workspace <span class="mx-2 text-slate-300">/</span><span class="font-semibold text-slate-700">Study guides</span></div></div>
+        <div class="flex items-center gap-4"><div class="avatar">{{ profileInitials }}</div><button class="text-xs font-semibold text-slate-500 hover:text-indigo-600" @click="logout">Sign out</button></div>
+      </header>
+      <div class="mx-auto max-w-[1440px] px-5 pb-12 pt-8 sm:px-8 sm:pt-10 xl:px-12">
+        <div class="mb-8 flex flex-col justify-between gap-5 md:flex-row md:items-end">
+          <div><div class="mb-2 flex items-center gap-2"><span class="eyebrow-dot"></span><span class="eyebrow">STUDY GUIDE LIBRARY</span></div><h1 class="font-display text-[29px] font-extrabold tracking-[-.04em] text-slate-900 sm:text-[34px]">Study guides</h1><p class="mt-2 max-w-2xl text-sm leading-6 text-slate-500">Edit study guides and assign each one directly to a topic.</p></div>
+          <button class="context-lock-button" type="button" :disabled="studyGuidesLoading" @click="fetchStudyGuides">{{ studyGuidesLoading ? 'Refreshing…' : 'Refresh study guides' }}</button>
+        </div>
+        <section class="stats-grid mb-7 grid gap-4 sm:grid-cols-3">
+          <div class="stat-card"><div class="stat-icon purple"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg></div><div><p class="stat-label">STUDY GUIDES</p><div class="mt-1 flex items-baseline gap-2"><span class="stat-value">{{ studyGuides.length }}</span><span class="stat-change">in your library</span></div></div></div>
+          <div class="stat-card"><div class="stat-icon green"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></div><div><p class="stat-label">TOPICS</p><div class="mt-1 flex items-baseline gap-2"><span class="stat-value">{{ new Set(studyGuides.map(guide => guide.topic_id).filter(Boolean)).size }}</span><span class="stat-change">with guides</span></div></div></div>
+          <div class="stat-card"><div class="stat-icon orange"><svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h17M8 15l3-4 3 2 5-7"/></svg></div><div><p class="stat-label">AVAILABLE TOPICS</p><div class="mt-1 flex items-baseline gap-2"><span class="stat-value">{{ studyGuideTopicOptions.length }}</span><span class="stat-change">for assignment</span></div></div></div>
+        </section>
+        <section class="content-panel overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_rgba(35,54,86,.025)]">
+          <div class="panel-heading flex flex-col justify-between gap-4 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-center sm:px-6"><div><h2 class="font-display text-[16px] font-bold text-slate-900">{{ editingStudyGuideId != null ? 'Edit study guide' : 'Study guide editor' }}</h2><p class="mt-1 text-xs text-slate-400">{{ editingStudyGuideId != null ? `Editing study guide ${editingStudyGuideId}` : 'Choose a guide from the library below to edit it.' }}</p></div><span class="code-badge">PUT {{ STUDY_GUIDES_ENDPOINT }}/{id}</span></div>
+          <form class="px-5 py-5 sm:px-6" @submit.prevent="saveStudyGuide">
+            <div class="form-grid">
+              <label class="form-field"><span>Topic <b>*</b></span><SearchableSelect v-model="studyGuideForm.topicId" :options="studyGuideTopicOptions" :disabled="taxonomyLoading || studyGuideSaving" placeholder="Select a topic"/></label>
+              <label class="form-field"><span>Title <b>*</b></span><input v-model="studyGuideForm.title" :disabled="studyGuideSaving" placeholder="Study guide title"/></label>
+              <label class="form-field"><span>Estimated read time (minutes)</span><input v-model.number="studyGuideForm.estimatedReadTime" :disabled="studyGuideSaving" min="1" type="number"/></label>
+              <label class="form-field"><span>Status</span><select v-model="studyGuideForm.status" :disabled="studyGuideSaving"><option v-if="!['draft', 'published', 'archived'].includes(studyGuideForm.status)" :value="studyGuideForm.status">{{ studyGuideForm.status }}</option><option value="draft">Draft</option><option value="published">Published</option><option value="archived">Archived</option></select></label>
+              <label class="form-field"><span>PDF path <small>Optional</small></span><input v-model="studyGuideForm.pdfPath" :disabled="studyGuideSaving" placeholder="Leave blank for no PDF"/></label>
+            </div>
+            <div class="mt-5"><label class="form-field editor-field"><span>Study guide content <small>Rich HTML content</small></span><RichEditor v-model="studyGuideForm.htmlContent" :height="300"/></label></div>
+            <p v-if="studyGuideSaveError" class="field-error mt-3 rounded-lg bg-rose-50 px-3 py-2">{{ studyGuideSaveError }}</p>
+            <p v-if="taxonomyError" class="field-error mt-3">{{ taxonomyError }} Endpoint: {{ TOPICS_ENDPOINT }}</p>
+            <div class="modal-footer"><button type="button" class="cancel-button" :disabled="studyGuideSaving || editingStudyGuideId == null" @click="cancelStudyGuideEdit">Cancel edit</button><button class="primary-button" type="submit" :disabled="studyGuideSaving || editingStudyGuideId == null || !studyGuideForm.topicId || !studyGuideForm.title.trim() || !studyGuideForm.htmlContent.trim()">{{ studyGuideSaving ? 'Saving…' : 'Save changes' }}<span v-if="!studyGuideSaving">→</span></button></div>
+          </form>
+        </section>
+        <section class="content-panel mt-6 overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_rgba(35,54,86,.025)]">
+          <div class="panel-heading flex flex-col justify-between gap-4 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-center sm:px-6"><div><h2 class="font-display text-[16px] font-bold text-slate-900">Study guide library</h2><p class="mt-1 text-xs text-slate-400">{{ studyGuides.length }} study guide{{ studyGuides.length === 1 ? '' : 's' }} loaded from the content API</p></div><button class="export-button" type="button" :disabled="studyGuidesLoading" @click="fetchStudyGuides">{{ studyGuidesLoading ? 'Refreshing…' : 'Refresh' }}</button></div>
+          <div v-if="studyGuidesError" class="mx-5 mt-4 rounded-lg border border-rose-100 bg-rose-50 px-4 py-3 text-xs text-rose-700 sm:mx-6">{{ studyGuidesError }} <span class="ml-1 text-rose-600">({{ STUDY_GUIDES_ENDPOINT }})</span></div>
+          <div class="table-scroll"><table class="w-full border-collapse text-left"><thead><tr><th>STUDY GUIDE</th><th>TOPIC</th><th>READ TIME</th><th>STATUS</th><th class="text-right">ACTIONS</th></tr></thead><tbody>
+            <tr v-for="guide in studyGuides" :key="guide.id" class="question-row"><td><p class="max-w-[420px] truncate text-[13px] font-semibold text-slate-800">{{ guide.title || `Study guide ${guide.id}` }}</p><p class="mt-1 max-w-[420px] truncate text-[10px] text-slate-400">{{ plain(guide.html_content) || `ID ${guide.id}` }}</p></td><td><p class="text-xs font-semibold text-slate-700">{{ studyGuideTopicName(guide) }}</p><p class="mt-1 text-[10px] text-slate-400">ID {{ guide.topic_id ?? '—' }}</p></td><td><span class="text-xs text-slate-600">{{ guide.estimated_read_time }} min</span><p class="mt-1 text-[10px] text-slate-400">{{ guide.pdf_path ? 'PDF attached' : 'HTML only' }}</p></td><td><span class="exam-status" :class="'exam-'+(guide.status || 'draft')">{{ guide.status || 'draft' }}</span></td><td><div class="flex justify-end gap-1"><button class="row-action" type="button" title="Edit study guide" @click="editStudyGuide(guide)"><svg viewBox="0 0 24 24"><path d="m14 5 5 5M4 20l4.5-1 10.8-10.8a2.1 2.1 0 0 0-3-3L5.5 16 4 20Z"/></svg></button></div></td></tr>
+            <tr v-if="!studyGuidesLoading && studyGuides.length === 0"><td colspan="5" class="empty-state"><p class="font-bold text-slate-700">No study guides found</p><p class="mt-1 text-xs text-slate-400">Study guides returned by the content API will appear here.</p></td></tr>
+            <tr v-if="studyGuidesLoading"><td colspan="5" class="empty-state text-slate-500">Loading study guides…</td></tr>
+          </tbody></table></div>
+        </section>
+      </div>
+    </main>
+
     <main v-else-if="!questionPage && activeSection === 'exams'" class="lg:ml-[248px]">
       <header class="topbar flex h-[76px] items-center justify-between border-b border-slate-200/80 bg-white px-5 sm:px-8">
         <div class="flex items-center gap-3"><div class="mobile-mark lg:hidden">✚</div><div class="text-[13px] text-slate-400">Workspace <span class="mx-2 text-slate-300">/</span><span class="font-semibold text-slate-700">Premade exams</span></div></div>
@@ -2510,8 +2833,8 @@ image: &lt;file&gt;</pre>
       </header>
       <div class="question-builder-content mx-auto max-w-[1000px] px-5 pb-16 pt-8 sm:px-8 sm:pt-10">
         <button class="builder-back-link" @click="returnToQuestionTypes()">← <span>All question types</span></button>
-        <div class="mb-7 mt-5"><div class="mb-2 flex items-center gap-2"><span class="eyebrow-dot"></span><span class="eyebrow">{{ editingQuestionId ? 'EDIT SAVED QUESTION' : `${questionPage.category} QUESTION` }}</span></div><div class="flex flex-wrap items-end justify-between gap-3"><div><h1 class="font-display text-[28px] font-extrabold tracking-[-.04em] text-slate-900">{{ editingQuestionId ? 'Edit question' : questionPage.name }}</h1><p class="mt-2 text-sm text-slate-500">{{ editingQuestionId ? 'Update the question content, answer choices, context, or publishing details.' : isFillBlank ? 'Create a fill-in-the-blank question with an accepted answer and unit.' : 'Create a question and provide feedback for each answer choice.' }}</p></div><span class="code-badge">{{ questionPage.code }}</span></div></div>
-        <form class="question-form-card" @submit.prevent="saveQuestionContent">
+        <div class="mb-7 mt-5"><div class="mb-2 flex items-center gap-2"><span class="eyebrow-dot"></span><span class="eyebrow">{{ editingQuestionId ? 'EDIT SAVED QUESTION' : `${questionPage.category} QUESTION` }}</span></div><div class="flex flex-wrap items-end justify-between gap-3"><div><h1 class="font-display text-[28px] font-extrabold tracking-[-.04em] text-slate-900">{{ editingQuestionId ? 'Edit question' : questionPage.name }}</h1><p class="mt-2 text-sm text-slate-500">{{ editingQuestionId ? 'Update the question content, answer choices, context, or publishing details.' : isFillBlank ? 'Create a fill-in-the-blank question with an accepted answer and unit.' : isDragDrop ? 'Create a sentence with targets and a word bank learners can drag into place.' : 'Create a question and provide feedback for each answer choice.' }}</p></div><span class="code-badge">{{ questionPage.code }}</span></div></div>
+        <form class="question-form-card" @submit.prevent="saveQuestionContent()">
           <input ref="questionImageInput" type="file" accept="image/*" class="hidden" @change="handleQuestionImageSelection" />
           <p v-if="questionImageUploadError" class="field-error px-6 pt-4">{{ questionImageUploadError }}</p>
           <section class="builder-section"><div class="section-heading"><span class="section-number">01</span><div><h2>Question settings</h2><p>Choose where this question belongs and set its scoring and publishing details.</p></div></div>
@@ -2527,7 +2850,7 @@ image: &lt;file&gt;</pre>
               <label class="form-field"><span>Display order</span><input v-model="questionDraft.displayOrder" type="number" step="1" /></label>
             </div>
             <div v-if="questionLayout.questionPaste" class="word-import-block">
-              <div class="word-import-heading"><div><p class="word-import-title">Paste question content</p><p class="word-import-copy">The first sentence becomes the intro. Supports A/B/C/D or 1/2/3/4 choice labels with periods, parentheses, or sequential letters.</p></div><span class="word-badge">MCQ ONLY</span></div>
+              <div class="word-import-heading"><div><p class="word-import-title">Paste question content</p><p class="word-import-copy">The first sentence becomes the intro. Supports sequential letter labels (A., B., C. …) or numbered labels with periods, parentheses, or a separator.</p></div><span class="word-badge">MCQ ONLY</span></div>
               <div class="word-paste-editor"><RichEditor v-model="wordPasteHtml" :height="180" @paste="scheduleQuestionAutoImport" @change="scheduleQuestionAutoImport" /></div>
               <div class="word-paste-actions"><span class="word-drop-hint">Pasting auto-fills the intro, question, and choices. Convert LaTeX before reviewing or saving.</span><button type="button" class="context-lock-button" :disabled="!htmlText(wordPasteHtml)" @click="convertPastedQuestionLatex">Convert LaTeX</button><button type="button" class="context-lock-button" :disabled="!htmlText(wordPasteHtml)" @click="importPastedQuestion">Parse again</button></div>
               <p v-if="wordImportError" class="field-error word-import-feedback">{{ wordImportError }}</p>
@@ -2546,10 +2869,21 @@ image: &lt;file&gt;</pre>
             </div>
             <button v-else type="button" class="context-lock-button" @click="addQuestionTab">Add tabs</button>
           </section>
-          <section class="builder-section"><div class="section-heading"><span class="section-number">03</span><div><h2>{{ isHighlight ? 'Passage to highlight' : 'Question' }}</h2><p>{{ isHighlight ? 'Write or paste the passage, then select text and mark it as a highlight target.' : 'Paste or write the question learners will answer.' }}</p></div></div><div class="question-editor"><RichEditor ref="promptEditor" :key="`${questionPage.code}-prompt`" v-model="questionDraft.prompt" :height="190" :image-upload="uploadQuestionImage" @image-upload-error="handleQuestionImageUploadError" /></div><button v-if="isMcq" type="button" class="context-lock-button mt-3" :disabled="questionImageUploading" @mousedown.prevent="rememberQuestionImageEditor(promptEditor)" @click="questionImageInput?.click()">{{ questionImageUploading ? 'Uploading image…' : 'Insert image in question' }}</button>
+          <section class="builder-section"><div class="section-heading"><span class="section-number">03</span><div><h2>{{ isHighlight ? 'Passage to highlight' : 'Question' }}</h2><p>{{ isHighlight ? 'Write or paste the passage, then select text and mark it as a highlight target.' : isDragDrop ? 'Write the sentence, then insert a target wherever a draggable word belongs.' : 'Paste or write the question learners will answer.' }}</p></div></div><div class="question-editor"><RichEditor ref="promptEditor" :key="`${questionPage.code}-prompt`" v-model="questionDraft.prompt" :height="190" :image-upload="uploadQuestionImage" @image-upload-error="handleQuestionImageUploadError" /></div><button v-if="isMcq" type="button" class="context-lock-button mt-3" :disabled="questionImageUploading" @mousedown.prevent="rememberQuestionImageEditor(promptEditor)" @click="questionImageInput?.click()">{{ questionImageUploading ? 'Uploading image…' : 'Insert image in question' }}</button>
             <div v-if="isDropdown" class="mt-3 space-y-3">
               <button type="button" class="context-lock-button" @click="addDropdown">Insert “select”</button>
               <p class="text-[11px] text-slate-500">Place the cursor in the question above, then insert a select where the learner should choose an answer.</p>
+            </div>
+            <div v-if="isDragDrop" class="mt-3 space-y-3">
+              <button type="button" class="context-lock-button" @click="addDragDropTarget">Insert target</button>
+              <p class="text-[11px] text-slate-500">Place the cursor where a word belongs, then insert a target. Each target is matched to a word choice below.</p>
+              <div v-if="questionDraft.dragDrop.targets.length" class="space-y-2">
+                <div v-for="target in questionDraft.dragDrop.targets" :key="target.id" class="flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-2">
+                  <code class="code-badge">{{ target.label }}</code>
+                  <span class="min-w-0 flex-1 text-[11px] text-slate-500">Embedded in the question</span>
+                  <button type="button" class="remove-choice" :aria-label="`Remove ${target.label}`" @click="removeDragDropTarget(target)">Remove</button>
+                </div>
+              </div>
             </div>
             <div v-if="isHighlight" class="mt-3 space-y-4">
               <button type="button" class="context-lock-button" @click="addHighlightTarget">Mark selected text as a target</button>
@@ -2582,6 +2916,28 @@ image: &lt;file&gt;</pre>
               </article>
             </div>
             <p v-else class="text-sm text-slate-500">Insert a “select” placeholder into the question to add its choices here.</p>
+          </section>
+          <section v-if="isDragDrop" class="builder-section choices-section">
+            <div class="section-heading"><span class="section-number">04</span><div><h2>Word choices</h2><p>Add the draggable words, then assign the correct word to each target. Extra choices can be used as distractors.</p></div></div>
+            <label class="form-field mb-4"><span>Paste word choices <small>One choice per line; paste to replace the list below</small></span><textarea v-model="questionDraft.dragDrop.pasteChoices" rows="5" class="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" placeholder="hallucinations&#10;illusions&#10;past medical history&#10;change in orientation" @paste="pasteDragDropChoices($event)"></textarea></label>
+            <div class="space-y-3">
+              <div v-for="choice in questionDraft.dragDrop.choices" :key="choice.id" class="flex items-center gap-3">
+                <span class="code-badge">{{ choice.id }}</span>
+                <input v-model="choice.text" class="choice-input min-w-0 flex-1" placeholder="Enter a word choice" />
+                <button v-if="questionDraft.dragDrop.choices.length > 2" type="button" class="remove-choice" :aria-label="`Remove word choice ${choice.id}`" @click="removeDragDropChoice(choice.id)">Remove</button>
+              </div>
+            </div>
+            <button type="button" class="add-choice-button mt-3" @click="addDragDropChoice"><span>+</span> Add word choice</button>
+            <div v-if="questionDraft.dragDrop.targets.length" class="mt-6 space-y-3 border-t border-slate-100 pt-5">
+              <h3 class="text-sm font-semibold text-slate-700">Correct answers</h3>
+              <label v-for="target in questionDraft.dragDrop.targets" :key="target.id" class="form-field">
+                <span>{{ target.label }} <b>*</b></span>
+                <select v-model="target.correctChoiceId" class="choice-input">
+                  <option value="">Select the correct word</option>
+                  <option v-for="choice in questionDraft.dragDrop.choices.filter(item => item.text.trim())" :key="choice.id" :value="choice.id">{{ choice.text }}</option>
+                </select>
+              </label>
+            </div>
           </section>
           <section v-if="isFillBlank" class="builder-section fill-blank-answer-section"><div class="section-heading"><span class="section-number">04</span><div><h2>Answer</h2><p>Enter the expected word, phrase, or value for the blank.</p></div></div><label class="form-field"><span>Accepted answer <b>*</b></span><input v-model="questionDraft.answer" class="choice-input" placeholder="Enter the correct answer" required /></label><label class="form-field fill-blank-unit"><span>Unit <small>Optional · choose a common unit or enter your own</small></span><input v-model="questionDraft.unit" class="choice-input" placeholder="e.g. mg, mL, bpm, tablet(s)" /><span class="unit-shortcuts"><button v-for="unit in commonUnits" :key="unit" type="button" class="unit-chip" :class="{ selected: questionDraft.unit === unit }" @click="setQuestionUnit(unit)">{{ unit }}</button></span></label></section>
           <section v-if="isBowTie" class="builder-section choices-section"><div class="section-heading"><span class="section-number">04</span><div><h2>Bow-tie answer options</h2><p>Add possible conditions, actions, and monitoring parameters, then select the correct answer or answers in each group.</p></div></div>
@@ -2673,7 +3029,7 @@ image: &lt;file&gt;</pre>
             <div class="word-import-block rationale-import-block">
               <div class="word-import-heading"><div><p class="word-import-title">Paste choice rationales</p><p class="word-import-copy">Use one labeled line per choice, like “A. Simvastatin: rationale text”. Bold formatting is preserved.</p></div><span class="word-badge">MCQ ONLY</span></div>
               <div class="rationale-paste-editor"><RichEditor v-model="rationalePasteHtml" :height="170" @paste="scheduleRationaleAutoImport" @change="scheduleRationaleAutoImport" /></div>
-              <div class="word-paste-actions"><span class="word-drop-hint">Pasting auto-fills rationales. Convert LaTeX before importing if needed. A./B./C./D. or 1./2./3./4. labels map to choices.</span><button type="button" class="context-lock-button" :disabled="!htmlText(rationalePasteHtml)" @click="convertPastedRationalesLatex">Convert LaTeX</button><button type="button" class="context-lock-button" :disabled="!htmlText(rationalePasteHtml)" @click="importPastedRationales">Fill rationales again</button></div>
+              <div class="word-paste-actions"><span class="word-drop-hint">Pasting auto-fills rationales. Convert LaTeX before importing if needed. Sequential letter labels (A., B., C. …) or numbered labels map to choices.</span><button type="button" class="context-lock-button" :disabled="!htmlText(rationalePasteHtml)" @click="convertPastedRationalesLatex">Convert LaTeX</button><button type="button" class="context-lock-button" :disabled="!htmlText(rationalePasteHtml)" @click="importPastedRationales">Fill rationales again</button></div>
               <p v-if="rationaleImportError" class="field-error word-import-feedback">{{ rationaleImportError }}</p>
               <p v-if="rationaleImportMessage" class="word-import-success">{{ rationaleImportMessage }}</p>
             </div>
@@ -2696,9 +3052,9 @@ image: &lt;file&gt;</pre>
           </section>
           <section class="builder-section explanation-section"><div class="section-heading"><span class="section-number">05</span><div><h2>{{ isFillBlank ? 'Explanation' : 'Full explanation' }}</h2><p>{{ isFillBlank ? 'Explain why this answer is correct.' : 'Give the complete clinical reasoning after all choices and rationales.' }}</p></div></div><div class="explanation-editor"><RichEditor ref="explanationEditor" :key="`${questionPage.code}-explanation`" v-model="questionDraft.explanation" :height="190" :image-upload="uploadQuestionImage" @image-upload-error="handleQuestionImageUploadError" /></div><button v-if="isMcq" type="button" class="context-lock-button mt-3" :disabled="questionImageUploading" @mousedown.prevent="rememberQuestionImageEditor(explanationEditor)" @click="questionImageInput?.click()">Insert image in explanation</button><div class="mt-2 flex flex-wrap items-center gap-3"><button type="button" class="context-lock-button" :disabled="!htmlText(questionDraft.explanation)" @click="convertExplanationLatex">Convert LaTeX</button><p v-if="explanationLatexError" class="field-error">{{ explanationLatexError }}</p><p v-if="explanationLatexMessage" class="word-import-success">{{ explanationLatexMessage }}</p></div></section>
           <p v-if="questionPayloadError" class="field-error px-6 pb-3">{{ questionPayloadError }}</p>
-          <div class="builder-footer"><button class="cancel-button" type="button" @click="returnToQuestionTypes()">{{ editingQuestionId ? 'Cancel edit' : 'Back to question types' }}</button><button class="primary-button" type="submit" :disabled="questionSaving || !hasQuestionContext || !questionDraft.prompt.trim() || (isFillBlank && !questionDraft.answer.trim())">{{ questionSaving ? (editingQuestionId ? 'Updating…' : 'Saving…') : (editingQuestionId ? 'Update question' : 'Save question') }} <span v-if="!questionSaving">→</span></button></div>
+          <div class="builder-footer"><button class="cancel-button" type="button" @click="returnToQuestionTypes()">{{ editingQuestionId ? 'Cancel edit' : 'Back to question types' }}</button><button class="export-button" type="button" :disabled="questionSaving" @click="saveQuestionContent(true)">Preview payload</button><button class="primary-button" type="submit" :disabled="questionSaving || !hasQuestionContext || !questionDraft.prompt.trim() || (isFillBlank && !questionDraft.answer.trim())">{{ questionSaving ? (editingQuestionId ? 'Updating…' : 'Saving…') : (editingQuestionId ? 'Update question' : 'Save question') }} <span v-if="!questionSaving">→</span></button></div>
         </form>
-        <details v-if="lastQuestionPayload" class="payload-preview"><summary>Payload preview <span>JSON</span></summary><div class="payload-preview-tools"><p>This object is ready to send to your question API. The database creates id and timestamps.</p><button class="export-button" type="button" @click="copyQuestionPayload">{{ payloadCopied ? 'Copied' : 'Copy JSON' }}</button></div><pre class="payload-json">{{ questionPayloadJson }}</pre></details>
+        <details v-if="lastQuestionPayload" class="payload-preview" :open="payloadPreviewOpen" @toggle="payloadPreviewOpen = $event.currentTarget.open"><summary>Payload preview <span>JSON</span></summary><div class="payload-preview-tools"><p>{{ payloadPreviewStale ? 'The form changed after this preview. Preview again to see the current payload.' : 'This is the JSON object sent to your question API when you save.' }}</p><button class="export-button" type="button" :disabled="payloadPreviewStale" @click="copyQuestionPayload">{{ payloadCopied ? 'Copied' : 'Copy JSON' }}</button></div><pre class="payload-json">{{ questionPayloadJson }}</pre></details>
         <p class="builder-footnote"><span>✦</span> Your content is saved in this browser session.</p>
       </div>
     </main>
